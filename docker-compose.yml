@@ -1,0 +1,115 @@
+services:
+  # ─── Databases ───────────────────────────────────────────────
+  video-db:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_DB: video_db
+      POSTGRES_USER: video
+      POSTGRES_PASSWORD: video
+    ports:
+      - "5432:5432"
+    volumes:
+      - video-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U video -d video_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  user-db:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_DB: user_db
+      POSTGRES_USER: user
+      POSTGRES_PASSWORD: user
+    ports:
+      - "5433:5432"
+    volumes:
+      - user-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U user -d user_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ─── Discovery Service (Eureka) ─────────────────────────────
+  discovery-service:
+    build: ./discovery-service
+    ports:
+      - "8761:8761"
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8761/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  # ─── Config Service ─────────────────────────────────────────
+  config-service:
+    build: ./config-service
+    ports:
+      - "8888:8888"
+    volumes:
+      - ./config-repo:/root/config-repo
+    environment:
+      SPRING_CLOUD_CONFIG_SERVER_GIT_URI: file:///root/config-repo
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://discovery-service:8761/eureka
+    depends_on:
+      discovery-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8888/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  # ─── Gateway Service ────────────────────────────────────────
+  gateway-service:
+    build: ./gateway-service
+    ports:
+      - "8080:8080"
+    environment:
+      SPRING_CONFIG_IMPORT: optional:configserver:http://config-service:8888
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://discovery-service:8761/eureka
+    depends_on:
+      config-service:
+        condition: service_healthy
+
+  # ─── Video Service ──────────────────────────────────────────
+  video-service:
+    build: ./video-service
+    ports:
+      - "8081:8081"
+    environment:
+      SPRING_CONFIG_IMPORT: optional:configserver:http://config-service:8888
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://discovery-service:8761/eureka
+      SPRING_DATASOURCE_URL: jdbc:postgresql://video-db:5432/video_db
+      SPRING_DATASOURCE_USERNAME: video
+      SPRING_DATASOURCE_PASSWORD: video
+    depends_on:
+      config-service:
+        condition: service_healthy
+      video-db:
+        condition: service_healthy
+
+  # ─── User Service ───────────────────────────────────────────
+  user-service:
+    build: ./user-service
+    ports:
+      - "8082:8082"
+    environment:
+      SPRING_CONFIG_IMPORT: optional:configserver:http://config-service:8888
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://discovery-service:8761/eureka
+      SPRING_DATASOURCE_URL: jdbc:postgresql://user-db:5432/user_db
+      SPRING_DATASOURCE_USERNAME: user
+      SPRING_DATASOURCE_PASSWORD: user
+    depends_on:
+      config-service:
+        condition: service_healthy
+      user-db:
+        condition: service_healthy
+
+volumes:
+  video-data:
+  user-data:
